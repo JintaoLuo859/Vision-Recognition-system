@@ -25,6 +25,7 @@ volatile uint8_t  g_task_running   = 0U;
 /* ========================== 内部状态 ========================== */
 static uint32_t s_last_displayed_sec;
 static uint8_t  s_current_task_id;
+static uint8_t  s_task_just_started = 0U;  /* 1 = 新一轮任务刚启动, Task_Run 可消费 */
 
 /* ========================== 初始化 ========================== */
 
@@ -44,6 +45,7 @@ void Task_Runner_Start(uint8_t task_id)
     g_task_time_left     = TASK_TIMEOUT_SEC;
     s_last_displayed_sec = TASK_TIMEOUT_SEC + 1U;  /* force first redraw */
     g_task_running       = 1U;
+    s_task_just_started  = 1U;                     /* notify Task_Run: fresh start */
 }
 
 void Task_Runner_Stop(void)
@@ -107,51 +109,52 @@ uint8_t Task_Run(uint8_t task_id)
     case 1U:
     {
         /*
-         * 子状态机（static 变量在任务生命周期内保持）：
-         *   0 = 等待 MaixCAM 数字识别结果
-         *   1 = 显示结果 → 返回 SUCCESS
+         * 行为：
+         *   持续轮询 g_vision_frame，识别到新数字后立即显示在 LCD 上。
+         *   任务不会自动退出 — 必须由用户按 KEY_9 手动中止，
+         *   或等待 45 秒超时。
          *
-         * g_vision_frame 由 USART1 中断填充（usart.c），
-         * CMD=0x01 时 data[0]=真实数字 1~8。
+         * 去重：t1_last_digit 记录上次显示的数字，同值不重复刷新。
+         * 每次重新进入任务一时，s_task_just_started 清空去重记录。
          */
-        static uint8_t t1_step = 0U;
         static uint8_t t1_last_digit = 0xFFU;
 
-        switch (t1_step)
+        /* 新一轮任务启动 → 重置去重状态，允许再次显示同一数字 */
+        if (s_task_just_started)
         {
-        case 0U:   /* 等待有效帧 */
-            if (g_vision_frame.fresh)
-            {
-                uint8_t cmd   = g_vision_frame.cmd;
-                uint8_t digit = g_vision_frame.data[0];
-                g_vision_frame.fresh = 0;
-
-                if (cmd == 0x01U && digit >= 1U && digit <= 8U && digit != t1_last_digit)
-                {
-                    t1_last_digit = digit;
-
-                    /* 显示在 LCD 结果区域 */
-                    LCD_Fill(20, 120, 220, 200, BLACK);
-                    POINT_COLOR = GREEN;
-                    LCD_ShowString(20, 140, 200, 32, 16,
-                                   (uint8_t *)"Digit:");
-                    POINT_COLOR = RED;
-                    LCD_ShowNum(140, 140, digit, 1, 24);
-
-                    t1_step = 1U;
-                }
-            }
-            return TASK_RUNNING;
-
-        case 1U:   /* 显示完成 */
-            t1_step = 0U;
-            t1_last_digit = 0xFFU;
-            return TASK_SUCCESS;
-
-        default:
-            t1_step = 0U;
-            return TASK_RUNNING;
+            s_task_just_started = 0U;
+            t1_last_digit      = 0xFFU;
         }
+
+        if (g_vision_frame.fresh)
+        {
+            uint8_t cmd   = g_vision_frame.cmd;
+            uint8_t digit = g_vision_frame.data[0];
+            g_vision_frame.fresh = 0;
+
+            if (cmd == 0x01U && digit >= 1U && digit <= 8U && digit != t1_last_digit)
+            {
+                t1_last_digit = digit;
+
+                /* 识别成功 → 短暂蜂鸣提示 */
+                Buzzer_Set_Beep(200);
+
+                /* 显示在 LCD 结果区域 */
+                LCD_Fill(20, 120, 220, 200, BLACK);
+                POINT_COLOR = GREEN;
+                LCD_ShowString(20, 140, 200, 32, 16,
+                               (uint8_t *)"Digit:");
+                POINT_COLOR = RED;
+                LCD_ShowNum(140, 140, digit, 1, 24);
+
+                /* 底部提示 */
+                POINT_COLOR = GRAY;
+                LCD_ShowString(20, 220, 200, 32, 16,
+                               (uint8_t *)"Press KEY_9 to exit");
+                POINT_COLOR = WHITE;
+            }
+        }
+        return TASK_RUNNING;   /* 持续等待手动退出 */
     }
 
     /* ---- Task 2~7: 模拟占位（后续扩展） ---- */

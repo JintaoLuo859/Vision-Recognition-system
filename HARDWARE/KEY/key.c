@@ -1,12 +1,31 @@
 /**
  ******************************************************************************
- * @file    key.c — Keil MDK 移植版
+ * @file    key.c — Keil MDK 移植版（已修复 SysTick 冲突）
  * @brief   4x4 矩阵键盘 —— 逐行拉低扫描 + 消抖 + 防连击
+ *
+ * 注意：不使用 delay_us() — 该函数会关闭 SysTick，与 Buzzer_Init
+ *       设置的 1ms 中断模式冲突。改用本地 __NOP 忙等待进行电平稳定。
  ******************************************************************************
  */
 
 #include "key.h"
-#include "delay.h"
+
+/*
+ * 本地微秒级忙等待：纯 CPU 空转，不触碰任何外设寄存器。
+ * 168MHz 下约 42 次 __NOP 循环 ≈ 1µs（含循环开销）。
+ * 键盘扫描对延时精度不敏感，近似值即可。
+ */
+static void key_delay_us(volatile uint32_t us)
+{
+    while (us--)
+    {
+        volatile uint32_t i;
+        for (i = 0U; i < 42U; i++)
+        {
+            __NOP();
+        }
+    }
+}
 
 typedef struct { GPIO_TypeDef* port; uint16_t pin; } RowPin;
 typedef struct { GPIO_TypeDef* port; uint16_t pin; } ColPin;
@@ -70,7 +89,7 @@ uint8_t Key_Scan(void)
 
     for (row = 0; row < KEY_MATRIX_ROWS; row++) {
         uint8_t col_bits, col_idx;
-        row_activate(row); delay_us(2);
+        row_activate(row); key_delay_us(2U);   /* 不使用 delay_us：会关闭 SysTick */
         col_bits = read_cols();
         GPIO_SetBits(s_rows[row].port, s_rows[row].pin);
         if (col_bits) {
