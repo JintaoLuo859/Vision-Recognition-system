@@ -321,6 +321,8 @@ uint8_t Task_Run(uint8_t task_id)
 
         /* ---- step 1: 等待/处理形状颜色识别结果 ---- */
         {
+            static uint8_t t2_last_cs = 0xFFU;  /* 去重: 上次显示的 color|shape */
+
             /* 颜色/形状字符串映射表 */
             static const char *color_names[] = {
                 "None", "RED", "GREEN", "BLUE", "YELLOW"
@@ -328,6 +330,13 @@ uint8_t Task_Run(uint8_t task_id)
             static const char *shape_names[] = {
                 "None", "CIRCLE", "TRIANGLE", "SQUARE"
             };
+
+            /* 重新进入任务时重置去重 */
+            if (s_task_just_started)
+            {
+                s_task_just_started = 0U;
+                t2_last_cs = 0xFFU;
+            }
 
             if (g_vision_frame.fresh)
             {
@@ -340,7 +349,14 @@ uint8_t Task_Run(uint8_t task_id)
                 if (cmd == 0x02U && color >= 1U && color <= 4U &&
                     shape >= 1U && shape <= 3U)
                 {
-                    Buzzer_Set_Beep(200);
+                    uint8_t cur_cs = (uint8_t)((color << 4) | shape);
+
+                    /* 只有颜色或形状变化时才蜂鸣（去重） */
+                    if (cur_cs != t2_last_cs)
+                    {
+                        t2_last_cs = cur_cs;
+                        Buzzer_Set_Beep(200);
+                    }
 
                     /* 清空结果显示区域 */
                     LCD_Fill(20, 80, 220, 180, BLACK);
@@ -368,10 +384,6 @@ uint8_t Task_Run(uint8_t task_id)
                     LCD_ShowString(20, 220, 200, 32, 16,
                                    (uint8_t *)"Press KEY_9 to exit");
                     POINT_COLOR = WHITE;
-
-                    /* 状态复位 */
-                    s_task_ctx.step = 0U;
-                    return TASK_SUCCESS;
                 }
             }
         }
