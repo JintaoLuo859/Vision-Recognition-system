@@ -186,7 +186,7 @@ uint8_t Task_Run(uint8_t task_id)
                 t1_send_count++;
                 {
                     char dbuf[24];
-                    sprintf(dbuf, "sent %d/30", t1_send_count);
+                    sprintf(dbuf, "sent %d/5", t1_send_count);
                     LCD_Fill(5, 280, 120, 300, BLACK);
                     POINT_COLOR = CYAN;
                     LCD_ShowString(5, 280, 120, 16, 16, (uint8_t *)dbuf);
@@ -197,7 +197,7 @@ uint8_t Task_Run(uint8_t task_id)
 
                 t1_send_tick = g_ulSystemTick;
 
-                if (t1_send_count >= 30U)
+                if (t1_send_count >= 5U)       /* 可靠链路，5帧(0.5秒)足够 */
                 {
                     t1_send_count = 0U;
                     t1_inited     = 0U;              /* 重置供下次任务使用       */
@@ -256,8 +256,130 @@ uint8_t Task_Run(uint8_t task_id)
     }
 
 
-    /* ---- Task 2~7: 模拟占位（后续扩展） ---- */
+    /* ================================================================
+     * Task 2: 形状与颜色识别 (AI via MaixCAM)
+     *
+     * step 0: 发送唤醒指令 (CMD=0x02)，清空串口接收缓存
+     * step 1: 轮询 g_vision_frame，提取 Color + Shape 并 LCD 显示
+     *          持续等待 KEY_9 手动中止或 45s 超时
+     * ================================================================ */
     case 2U:
+    {
+        /* ---- step 0: 循环发送唤醒帧 ---- */
+        if (s_task_ctx.step == 0U)
+        {
+            static uint32_t t2_send_tick  = 0U;
+            static uint8_t  t2_send_count = 0U;
+            static uint8_t  t2_inited     = 0U;
+
+            if (t2_inited == 0U)
+            {
+                t2_inited = 1U;
+                task_flush_rx();
+                LCD_Fill(0, 270, 239, 310, BLACK);
+                POINT_COLOR = YELLOW;
+                LCD_ShowString(5, 272, 230, 32, 16,
+                               (uint8_t *)"T2: sending wakeup...");
+                POINT_COLOR = WHITE;
+            }
+
+            if ((g_ulSystemTick - t2_send_tick) >= 100U)
+            {
+                uint8_t frame[10] = {
+                    0x55, 0xAA, 0x02,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x0A
+                };
+
+                t2_send_count++;
+                {
+                    char dbuf[24];
+                    sprintf(dbuf, "sent %d/5", t2_send_count);
+                    LCD_Fill(5, 280, 120, 300, BLACK);
+                    POINT_COLOR = CYAN;
+                    LCD_ShowString(5, 280, 120, 16, 16, (uint8_t *)dbuf);
+                    POINT_COLOR = WHITE;
+                }
+
+                USART1_SendBinaryFrame(frame, 10);
+
+                t2_send_tick = g_ulSystemTick;
+
+                if (t2_send_count >= 5U)       /* 可靠链路，5帧(0.5秒)足够 */
+                {
+                    t2_send_count  = 0U;
+                    t2_inited      = 0U;
+                    s_task_ctx.step = 1U;
+                    LCD_Fill(0, 270, 239, 310, BLACK);
+                    POINT_COLOR = GREEN;
+                    LCD_ShowString(5, 272, 230, 32, 16,
+                                   (uint8_t *)"T2: waiting for RX...");
+                    POINT_COLOR = WHITE;
+                }
+            }
+            return TASK_RUNNING;
+        }
+
+        /* ---- step 1: 等待/处理形状颜色识别结果 ---- */
+        {
+            /* 颜色/形状字符串映射表 */
+            static const char *color_names[] = {
+                "None", "RED", "GREEN", "BLUE", "YELLOW"
+            };
+            static const char *shape_names[] = {
+                "None", "CIRCLE", "TRIANGLE", "SQUARE"
+            };
+
+            if (g_vision_frame.fresh)
+            {
+                uint8_t cmd   = g_vision_frame.cmd;
+                uint8_t color = g_vision_frame.data[1];   /* [4] = Color  */
+                uint8_t shape = g_vision_frame.data[2];   /* [5] = Shape  */
+                g_vision_frame.fresh = 0;
+
+                /* 校验：CMD 匹配 且 颜色/形状均有效 */
+                if (cmd == 0x02U && color >= 1U && color <= 4U &&
+                    shape >= 1U && shape <= 3U)
+                {
+                    Buzzer_Set_Beep(200);
+
+                    /* 清空结果显示区域 */
+                    LCD_Fill(20, 80, 220, 180, BLACK);
+
+                    /* 显示颜色 */
+                    POINT_COLOR = CYAN;
+                    {
+                        char buf[32];
+                        sprintf(buf, "Color : %s", color_names[color]);
+                        LCD_ShowString(20, 100, 200, 32, 16,
+                                       (uint8_t *)buf);
+                    }
+
+                    /* 显示形状 */
+                    POINT_COLOR = YELLOW;
+                    {
+                        char buf[32];
+                        sprintf(buf, "Shape : %s", shape_names[shape]);
+                        LCD_ShowString(20, 130, 200, 32, 16,
+                                       (uint8_t *)buf);
+                    }
+
+                    /* 底部提示 */
+                    POINT_COLOR = GRAY;
+                    LCD_ShowString(20, 220, 200, 32, 16,
+                                   (uint8_t *)"Press KEY_9 to exit");
+                    POINT_COLOR = WHITE;
+
+                    /* 状态复位 */
+                    s_task_ctx.step = 0U;
+                    return TASK_SUCCESS;
+                }
+            }
+        }
+        return TASK_RUNNING;
+    }
+
+
+    /* ---- Task 3~7: 模拟占位（后续扩展） ---- */
     case 3U:
     case 4U:
     case 5U:
