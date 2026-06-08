@@ -19,6 +19,12 @@
 #define USART_REC_LEN           200     // 保留兼容
 #define EN_USART1_RX            1       // USART1 接收使能
 
+/*
+ * 调试打印开关：0=静默(仅二进制), 1=printf 输出到 USART1
+ * 编译级控制，fputc 空函数体零开销
+ */
+#define ENABLE_DEBUG_PRINT      0
+
 /* ---- 二进制帧协议常量 ---- */
 #define VISION_FRAME_LEN        10
 #define VISION_HEAD1            0x55
@@ -40,4 +46,11 @@ extern u8  USART_RX_BUF[USART_REC_LEN];
 extern u16 USART_RX_STA;
 
 void uart_init(u32 bound);
+
+/*
+ * 发送二进制字节数组（纯硬件层操作，无关 printf）。
+ * 每字节前等待 TXE，循环结束后等待 TC 确保最后一字节完全移出。
+ */
+void USART1_SendBinaryFrame(uint8_t *data, uint16_t len);
+
 #endif

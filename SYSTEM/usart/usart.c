@@ -10,26 +10,56 @@
 //      55 AA CMD D0 D1 D2 D3 D4 CRC 0A
 //////////////////////////////////////////////////////////////////////////////////
 
-/* ---- printf 重定向 ---- */
-#if 1
+/*
+ * printf 重定向 — 由 ENABLE_DEBUG_PRINT 宏在编译级控制
+ *
+ *   ENABLE_DEBUG_PRINT = 1 → printf 正常输出到 USART1 TX (PA9)
+ *   ENABLE_DEBUG_PRINT = 0 → fputc 空函数体，零串口输出
+ *
+ * 与 task_send_frame / USART1_SendBinaryFrame 的独立性：
+ *   这两个二进制发送函数直接调用 USART_SendData，完全绕过 fputc，
+ *   不受本开关影响。
+ */
 #pragma import(__use_no_semihosting)
-struct __FILE
-{
-    int handle;
-};
-
+struct __FILE { int handle; };
 FILE __stdout;
-void _sys_exit(int x)
-{
-    x = x;
-}
+void _sys_exit(int x) { x = x; }
+
 int fputc(int ch, FILE *f)
 {
-    while((USART1->SR & 0X40) == 0);
-    USART1->DR = (u8) ch;
+#if ENABLE_DEBUG_PRINT == 1
+    while (USART_GetFlagStatus(USART1, USART_FLAG_TC) == RESET) {}
+    USART_SendData(USART1, (uint8_t)ch);
+#else
+    (void)ch;
+    (void)f;
+#endif
     return ch;
 }
-#endif
+
+
+/*
+ * USART1_SendBinaryFrame — 发送二进制字节数组
+ *
+ * 使用 StdPeriph API，每字节前阻塞等待 TXE，全部发送完后等待 TC。
+ * 每个等待循环均有超时保护（cnt 计数器），防止硬件异常导致死循环。
+ */
+void USART1_SendBinaryFrame(uint8_t *data, uint16_t len)
+{
+    uint16_t i;
+    volatile uint32_t cnt;
+
+    for (i = 0U; i < len; i++)
+    {
+        cnt = 0xFFFFFU;
+        while (USART_GetFlagStatus(USART1, USART_FLAG_TXE) == RESET && cnt > 0U) { cnt--; }
+        USART_SendData(USART1, data[i]);
+    }
+
+    /* 等待最后一字节完全移出 */
+    cnt = 0xFFFFFU;
+    while (USART_GetFlagStatus(USART1, USART_FLAG_TC) == RESET && cnt > 0U) { cnt--; }
+}
 
 
 /* ===================================================================

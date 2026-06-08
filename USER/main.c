@@ -78,7 +78,7 @@ int main(void)
     Menu_Init();                /* 菜单内部状态归零                            */
     Task_Runner_Init();         /* 倒计时变量归零 (不再涉及 TIM2)              */
 
-    printf("\r\n=== MaixVision Full State Machine ===\r\n");
+    /* printf("\r\n=== MaixVision Full State Machine ===\r\n"); */
 
     /* ==================== 阶段二：进入状态机 ==================== */
 
@@ -112,8 +112,8 @@ int main(void)
             case 1U:   /* 逐步执行自检（每轮一步） */
                 {
                     uint8_t r = SelfTest_RunStep(st_step);
-                    printf("SelfTest step %d: %s\r\n",
-                           st_step, (r == SELFTEST_PASS) ? "PASS" : "FAIL");
+                    /* printf("SelfTest step %d: %s\r\n",
+                              st_step, (r == SELFTEST_PASS) ? "PASS" : "FAIL"); */
                     st_step++;
                     if (st_step >= SELFTEST_STEP_COUNT)
                     {
@@ -170,7 +170,7 @@ int main(void)
 
             case MENU_ACTION_START_TASK:
                 g_task_id = Menu_GetSelectedTask();
-                printf("=== Start Task %d ===\r\n", g_task_id);
+                /* printf("=== Start Task %d ===\r\n", g_task_id); */
 
                 /* 绘制任务运行画面 */
                 LCD_Clear(BLACK);
@@ -214,7 +214,7 @@ int main(void)
             if (task_key == KEY_9)
             {
                 Task_Runner_Stop();
-                printf("Task %d ABORTED by user\r\n", g_task_id);
+                /* printf("Task %d ABORTED by user\r\n", g_task_id); */
                 goto back_to_menu;
             }
 
@@ -222,7 +222,7 @@ int main(void)
             if (g_task_time_left == 0U && g_task_running == 0U)
             {
                 Task_Runner_Stop();
-                printf("Task %d TIMEOUT!\r\n", g_task_id);
+                /* printf("Task %d TIMEOUT!\r\n", g_task_id); */
 
                 LCD_ShowString(50, 140, 150, 32, 16,
                                (uint8_t *)"TIMEOUT");
@@ -241,7 +241,7 @@ int main(void)
             {
                 Task_Runner_Stop();
                 Buzzer_TaskBeep(g_task_id);
-                printf("Task %d SUCCESS (+beep)\r\n", g_task_id);
+                /* printf("Task %d SUCCESS (+beep)\r\n", g_task_id); */
 
                 LCD_Fill(0, 120, 239, 200, BLACK);
                 POINT_COLOR = GREEN;
@@ -260,7 +260,7 @@ int main(void)
             {
                 /* 任务返回错误码 */
                 Task_Runner_Stop();
-                printf("Task %d ERROR: %d\r\n", g_task_id, result);
+                /* printf("Task %d ERROR: %d\r\n", g_task_id, result); */
 
                 LCD_Fill(0, 120, 239, 200, BLACK);
                 POINT_COLOR = RED;
@@ -298,7 +298,7 @@ int main(void)
             {
                 const char *err_str = Error_GetString(g_error_code);
                 LCD_ShowString(10, 80, 220, 32, 16, (uint8_t *)err_str);
-                printf("STATE_ERROR: %s (code=%d)\r\n", err_str, g_error_code);
+                /* printf("STATE_ERROR: %s (code=%d)\r\n", err_str, g_error_code); */
             }
 
             POINT_COLOR = GRAY;
