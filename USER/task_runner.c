@@ -375,8 +375,191 @@ uint8_t Task_Run(uint8_t task_id)
     }
 
 
-    /* ---- Task 3~7: 模拟占位（后续扩展） ---- */
+    /* ================================================================
+     * Task 3: 多数字 + 多图形识别
+     * ================================================================ */
     case 3U:
+    {
+        /* ---- step 0: 发送唤醒帧 ---- */
+        if (s_task_ctx.step == 0U)
+        {
+            static uint32_t t3_send_tick  = 0U;
+            static uint8_t  t3_send_count = 0U;
+            static uint8_t  t3_inited     = 0U;
+
+            if (t3_inited == 0U)
+            {
+                t3_inited = 1U;
+                task_flush_rx();
+                LCD_Fill(0, 270, 239, 310, BLACK);
+                POINT_COLOR = YELLOW;
+                LCD_ShowString(5, 272, 230, 32, 16,
+                               (uint8_t *)"T3: sending wakeup...");
+                POINT_COLOR = WHITE;
+            }
+
+            if ((g_ulSystemTick - t3_send_tick) >= 100U)
+            {
+                uint8_t frame[10] = {
+                    0x55, 0xAA, 0x03,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x0A
+                };
+
+                t3_send_count++;
+                {
+                    char dbuf[24];
+                    sprintf(dbuf, "sent %d/5", t3_send_count);
+                    LCD_Fill(5, 280, 120, 300, BLACK);
+                    POINT_COLOR = CYAN;
+                    LCD_ShowString(5, 280, 120, 16, 16, (uint8_t *)dbuf);
+                    POINT_COLOR = WHITE;
+                }
+
+                USART1_SendBinaryFrame(frame, 10);
+
+                t3_send_tick = g_ulSystemTick;
+
+                if (t3_send_count >= 5U)
+                {
+                    t3_send_count  = 0U;
+                    t3_inited      = 0U;
+                    s_task_ctx.step = 1U;
+                    LCD_Fill(0, 270, 239, 310, BLACK);
+                    POINT_COLOR = GREEN;
+                    LCD_ShowString(5, 272, 230, 32, 16,
+                                   (uint8_t *)"T3: waiting for RX...");
+                    POINT_COLOR = WHITE;
+                }
+            }
+            return TASK_RUNNING;
+        }
+
+        /* ---- step 1: 解析 16 字节帧 + LCD 显示 ---- */
+        {
+            static uint8_t t3_last_data[11] = {0U}; /* 去重：上次显示的载荷    */
+            static uint8_t t3_data_diff   = 1U;     /* 首次强制刷屏+蜂鸣        */
+            /* 颜色 ID → 字模索引: 1(红)→0, 2(绿)→1, 3(蓝)→5, 4(黄)→3 */
+            static const uint8_t color_font_map[5] = {0xFFU, 0U, 1U, 5U, 3U};
+
+            /* 重新进入任务时重置去重 */
+            if (s_task_just_started)
+            {
+                s_task_just_started = 0U;
+                t3_data_diff = 1U;
+            }
+
+            if (g_vision_frame.fresh)
+            {
+                uint8_t cmd = g_vision_frame.cmd;
+                uint8_t *p = g_vision_frame.data;   /* p[0..10] */
+                g_vision_frame.fresh = 0;
+
+                if (cmd == 0x03U && p[0] == 1U)     /* is_stable == 1 */
+                {
+                    uint8_t  nums[6], colors[6];
+                    uint8_t  digit_cnt, i, c_idx;
+                    uint16_t x_off;
+                    char     num_buf[12];            /* "1 2 3 4 5 6" */
+
+                    /* 去重：比较当前载荷与上次显示的 11 字节 */
+                    {
+                        uint8_t di;
+                        t3_data_diff = 0U;
+                        for (di = 0U; di < 11U; di++)
+                        {
+                            if (p[di] != t3_last_data[di])
+                            {
+                                t3_last_data[di] = p[di];
+                                t3_data_diff = 1U;
+                            }
+                        }
+                    }
+
+                    /* ---- 解包 ---- */
+                    nums[0] = p[1] >> 4;    nums[1] = p[1] & 0x0FU;
+                    nums[2] = p[2] >> 4;    nums[3] = p[2] & 0x0FU;
+                    nums[4] = p[3] >> 4;    nums[5] = p[3] & 0x0FU;
+
+                    colors[0] = p[7]  >> 4;  colors[1] = p[7]  & 0x0FU;
+                    colors[2] = p[8]  >> 4;  colors[3] = p[8]  & 0x0FU;
+                    colors[4] = p[9]  >> 4;  colors[5] = p[9]  & 0x0FU;
+
+                    /* 仅数据变化时才蜂鸣 */
+                    if (t3_data_diff)
+                        Buzzer_Set_Beep(200);
+
+                    /* ---- 清空显示区域 ---- */
+                    LCD_Fill(0, 70, 239, 250, BLACK);
+
+                    /* ---- 第一行: 数字 (y=80) ---- */
+                    x_off = 10U;
+                    digit_cnt = 0U;
+                    for (i = 0U; i < 6U; i++)
+                    {
+                        if (nums[i] != 0U && nums[i] <= 8U)
+                        {
+                            LCD_ShowNum(x_off, 80U, nums[i], 1, 24);
+                            x_off += 24U;
+                            digit_cnt++;
+                        }
+                    }
+                    /* 用英文字符串显示数字计数 */
+                    POINT_COLOR = CYAN;
+                    sprintf(num_buf, "Digits: %d", digit_cnt);
+                    LCD_ShowString(10U, 110U, 200U, 32U, 16U,
+                                   (uint8_t *)num_buf);
+
+                    /* ---- 第二行: 彩色汉字图形 (y=140) ---- */
+                    x_off = 10U;
+                    c_idx = 0U;
+
+                    /* 三角形 (字模 2) */
+                    for (i = 0U; i < p[4] && c_idx < 6U; i++, c_idx++)
+                    {
+                        if (colors[c_idx] >= 1U && colors[c_idx] <= 4U)
+                        {
+                            LCD_ShowTask2Chinese(x_off, 140U,
+                                                 color_font_map[colors[c_idx]]);
+                            LCD_ShowTask2Chinese(x_off + 16U, 140U, 2U);
+                            x_off += 40U;
+                        }
+                    }
+                    /* 方形 (字模 4) */
+                    for (i = 0U; i < p[5] && c_idx < 6U; i++, c_idx++)
+                    {
+                        if (colors[c_idx] >= 1U && colors[c_idx] <= 4U)
+                        {
+                            LCD_ShowTask2Chinese(x_off, 140U,
+                                                 color_font_map[colors[c_idx]]);
+                            LCD_ShowTask2Chinese(x_off + 16U, 140U, 4U);
+                            x_off += 40U;
+                        }
+                    }
+                    /* 圆形 (字模 6) */
+                    for (i = 0U; i < p[6] && c_idx < 6U; i++, c_idx++)
+                    {
+                        if (colors[c_idx] >= 1U && colors[c_idx] <= 4U)
+                        {
+                            LCD_ShowTask2Chinese(x_off, 140U,
+                                                 color_font_map[colors[c_idx]]);
+                            LCD_ShowTask2Chinese(x_off + 16U, 140U, 6U);
+                            x_off += 40U;
+                        }
+                    }
+
+                    /* ---- 底部提示 ---- */
+                    POINT_COLOR = GRAY;
+                    LCD_ShowString(20, 220, 200, 32, 16,
+                                   (uint8_t *)"Press KEY_9 to exit");
+                    POINT_COLOR = WHITE;
+                }
+            }
+        }
+        return TASK_RUNNING;
+    }
+
+
+    /* ---- Task 4~7: 模拟占位（后续扩展） ---- */
     case 4U:
     case 5U:
     case 6U:

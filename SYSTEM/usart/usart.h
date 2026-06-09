@@ -33,9 +33,10 @@
 #define VISION_CMD_DIGIT        0x01    // 命令字：识别数字结果
 
 /* ---- 解析后的视觉帧数据结构 ---- */
+#define VISION_DATA_LEN   11            // 载荷字节数（v2 16字节帧协议）
 typedef struct {
     uint8_t cmd;                        // 命令字
-    uint8_t data[5];                    // 数据载荷 D0~D4
+    uint8_t data[VISION_DATA_LEN];      // 数据载荷 p0~p10
     volatile uint8_t fresh;             // 新数据标志：1=有新的有效帧待处理
 } vision_frame_t;
 

@@ -66,25 +66,22 @@ void USART1_SendBinaryFrame(uint8_t *data, uint16_t len)
  * 二进制帧协议 — 字节级中断状态机
  * =================================================================== */
 
-// 状态枚举
+// 状态枚举（v2 扩展：支持 11 字节载荷的 16 字节帧）
 enum {
     S_WAIT_HEAD1 = 0,   // 等待帧头 0x55
-    S_WAIT_HEAD2,       // 等待帧头 0xAA（容错：收到 0x55 保持此态）
+    S_WAIT_HEAD2,       // 等待帧头 0xAA
     S_WAIT_CMD,         // 接收命令字
-    S_DATA_0,           // 接收 D0
-    S_DATA_1,           // 接收 D1
-    S_DATA_2,           // 接收 D2
-    S_DATA_3,           // 接收 D3
-    S_DATA_4,           // 接收 D4
+    S_DATA_0,  S_DATA_1,  S_DATA_2,  S_DATA_3,  S_DATA_4,
+    S_DATA_5,  S_DATA_6,  S_DATA_7,  S_DATA_8,  S_DATA_9,  S_DATA_10,
     S_CHECKSUM,         // 校验 CRC
     S_TAIL,             // 等待帧尾 0x0A
 };
 
-// 状态机内部变量（仅中断访问）
-static uint8_t  rx_state    = S_WAIT_HEAD1;
-static uint8_t  rx_checksum = 0;
-static uint8_t  rx_cmd      = 0;
-static uint8_t  rx_data[5]  = {0};
+// 状态机内部变量
+static uint8_t  rx_state     = S_WAIT_HEAD1;
+static uint8_t  rx_checksum  = 0;
+static uint8_t  rx_cmd       = 0;
+static uint8_t  rx_data[VISION_DATA_LEN] = {0};
 
 // 全局解析结果（主循环读取）
 vision_frame_t g_vision_frame = {0};
@@ -177,11 +174,17 @@ void USART1_IRQHandler(void)
             rx_state    = S_DATA_0;
             break;
 
-        case S_DATA_0: rx_data[0] = byte; rx_checksum += byte; rx_state = S_DATA_1; break;
-        case S_DATA_1: rx_data[1] = byte; rx_checksum += byte; rx_state = S_DATA_2; break;
-        case S_DATA_2: rx_data[2] = byte; rx_checksum += byte; rx_state = S_DATA_3; break;
-        case S_DATA_3: rx_data[3] = byte; rx_checksum += byte; rx_state = S_DATA_4; break;
-        case S_DATA_4: rx_data[4] = byte; rx_checksum += byte; rx_state = S_CHECKSUM; break;
+        case S_DATA_0:  rx_data[0]  = byte; rx_checksum += byte; rx_state = S_DATA_1;  break;
+        case S_DATA_1:  rx_data[1]  = byte; rx_checksum += byte; rx_state = S_DATA_2;  break;
+        case S_DATA_2:  rx_data[2]  = byte; rx_checksum += byte; rx_state = S_DATA_3;  break;
+        case S_DATA_3:  rx_data[3]  = byte; rx_checksum += byte; rx_state = S_DATA_4;  break;
+        case S_DATA_4:  rx_data[4]  = byte; rx_checksum += byte; rx_state = S_DATA_5;  break;
+        case S_DATA_5:  rx_data[5]  = byte; rx_checksum += byte; rx_state = S_DATA_6;  break;
+        case S_DATA_6:  rx_data[6]  = byte; rx_checksum += byte; rx_state = S_DATA_7;  break;
+        case S_DATA_7:  rx_data[7]  = byte; rx_checksum += byte; rx_state = S_DATA_8;  break;
+        case S_DATA_8:  rx_data[8]  = byte; rx_checksum += byte; rx_state = S_DATA_9;  break;
+        case S_DATA_9:  rx_data[9]  = byte; rx_checksum += byte; rx_state = S_DATA_10; break;
+        case S_DATA_10: rx_data[10] = byte; rx_checksum += byte; rx_state = S_CHECKSUM; break;
 
         case S_CHECKSUM:
             rx_state = (byte == (rx_checksum & 0xFF)) ? S_TAIL : S_WAIT_HEAD1;
@@ -190,13 +193,11 @@ void USART1_IRQHandler(void)
         case S_TAIL:
             if (byte == VISION_TAIL)
             {
-                g_vision_frame.cmd      = rx_cmd;
-                g_vision_frame.data[0]  = rx_data[0];
-                g_vision_frame.data[1]  = rx_data[1];
-                g_vision_frame.data[2]  = rx_data[2];
-                g_vision_frame.data[3]  = rx_data[3];
-                g_vision_frame.data[4]  = rx_data[4];
-                g_vision_frame.fresh    = 1;
+                uint8_t di;
+                g_vision_frame.cmd = rx_cmd;
+                for (di = 0U; di < VISION_DATA_LEN; di++)
+                    g_vision_frame.data[di] = rx_data[di];
+                g_vision_frame.fresh = 1;
             }
             rx_state = S_WAIT_HEAD1;
             break;
