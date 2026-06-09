@@ -41,10 +41,6 @@ static TaskContext s_task_ctx;
 
 /* ===================================================================
  * task_flush_rx — 清空串口接收缓存（防止读到旧任务的残留数据）
- *
- * 操作：
- *   1. 清除 g_vision_frame.fresh 标志
- *   2. 反复读取 USART1->DR 直到 RXNE 标志清零
  * =================================================================== */
 static void task_flush_rx(void)
 {
@@ -54,6 +50,16 @@ static void task_flush_rx(void)
         (void)USART_ReceiveData(USART1);
     }
 }
+
+
+/*
+ * 颜色/形状 ID → 字模索引 映射表
+ *
+ * Color: 1(红)→0, 2(绿)→1, 3(蓝)→5, 4(黄)→3
+ * Shape: 1(圆)→6, 2(角)→2, 3(方)→4
+ */
+static const uint8_t t2_color_idx[5] = {0xFFU, 0U, 1U, 5U, 3U};  /* [color_id] */
+static const uint8_t t2_shape_idx[4] = {0xFFU, 6U, 2U, 4U};       /* [shape_id] */
 
 
 /* ========================== 初始化 ========================== */
@@ -323,14 +329,6 @@ uint8_t Task_Run(uint8_t task_id)
         {
             static uint8_t t2_last_cs = 0xFFU;  /* 去重: 上次显示的 color|shape */
 
-            /* 颜色/形状字符串映射表 */
-            static const char *color_names[] = {
-                "None", "RED", "GREEN", "BLUE", "YELLOW"
-            };
-            static const char *shape_names[] = {
-                "None", "CIRCLE", "TRIANGLE", "SQUARE"
-            };
-
             /* 重新进入任务时重置去重 */
             if (s_task_just_started)
             {
@@ -358,26 +356,12 @@ uint8_t Task_Run(uint8_t task_id)
                         Buzzer_Set_Beep(200);
                     }
 
-                    /* 清空结果显示区域 */
+                    /* 清空结果显示区域并绘制汉字 */
                     LCD_Fill(20, 80, 220, 180, BLACK);
 
-                    /* 显示颜色 */
                     POINT_COLOR = CYAN;
-                    {
-                        char buf[32];
-                        sprintf(buf, "Color : %s", color_names[color]);
-                        LCD_ShowString(20, 100, 200, 32, 16,
-                                       (uint8_t *)buf);
-                    }
-
-                    /* 显示形状 */
-                    POINT_COLOR = YELLOW;
-                    {
-                        char buf[32];
-                        sprintf(buf, "Shape : %s", shape_names[shape]);
-                        LCD_ShowString(20, 130, 200, 32, 16,
-                                       (uint8_t *)buf);
-                    }
+                    LCD_ShowTask2Chinese(30, 110, t2_color_idx[color]);
+                    LCD_ShowTask2Chinese(30 + 16, 110, t2_shape_idx[shape]);
 
                     /* 底部提示 */
                     POINT_COLOR = GRAY;
