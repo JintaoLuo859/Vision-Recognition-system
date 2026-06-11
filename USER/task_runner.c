@@ -21,11 +21,16 @@
 #include <stdio.h>
 #include <stdlib.h>            /* abs()                                  */
 
-/* Task 4 闭环追踪 P 控制器参数 (狙击手平滑模式) */
-#define T4_KP_X          0.01f      /* 偏航比例系数 (降一个数量级)          */
-#define T4_KP_Y          -0.01f      /* 俯仰比例系数 (降一个数量级)          */
-#define T4_DEADZONE      15         /* 锁定死区 (像素)                      */
-#define T4_MAX_DELTA_DEG  1.0f      /* 每帧最大修正角度, 防止暴走超调       */
+/* Task 4 闭环追踪 — 双区变参 (Gain Scheduling) */
+#define T4_DEADZONE_INNER      5    /* 进场严格阈值 (触发锁定)               */
+#define T4_DEADZONE_TOLERANCE  15   /* 退场宽容阈值 (防视觉抖动清零)          */
+#define T4_SLOWZONE_OUTER      20   /* 减速微调区 (±20像素)                  */
+#define T4_KP_NORMAL_X     0.02f    /* X外环 Kp                              */
+#define T4_KP_NORMAL_Y    -0.02f    /* Y外环 Kp (反向)                       */
+#define T4_KP_FINE_X       0.01f   /* X内环 Kp                              */
+#define T4_KP_FINE_Y      -0.01f   /* Y内环 Kp (反向)                       */
+#define T4_MAX_DELTA_DEG   1.0f     /* 每帧最大修正角度                      */
+#define T4_MIN_DELTA_DEG   0.1f     /* 强制最小步长 (抗整数截断死锁)          */
 
 /* ========================== 共享状态 ========================== */
 volatile uint32_t g_task_time_left = 0U;
@@ -664,11 +669,13 @@ uint8_t Task_Run(uint8_t task_id)
 
                     YawPitch_GetCurrent(&cur_yaw, &cur_pitch);
 
-                    /* ---- 状态 2: 两者均在视野 → P 控制 ---- */
+                    /* ---- 状态 2: 两者均在视野 → 滞回 P 控制 ---- */
                     if (p0 == 2U)
                     {
                         int err_x = animal_x - laser_x;
                         int err_y = animal_y - laser_y;
+                        int abs_err_x = abs(err_x);
+                        int abs_err_y = abs(err_y);
 
                         LCD_Fill(20, 80, 220, 200, BLACK);
                         POINT_COLOR = CYAN;
@@ -680,22 +687,24 @@ uint8_t Task_Run(uint8_t task_id)
                                            (uint8_t *)dbuf);
                         }
 
-                        /* 死区判定 */
-                        if (abs(err_x) <= T4_DEADZONE &&
-                            abs(err_y) <= T4_DEADZONE)
+                        /* 1. 滞回比较：已锁定则用宽容阈值, 否则用严格阈值 */
                         {
-                            if (!t4_is_locked)
+                            int threshold = t4_is_locked
+                                          ? (int)T4_DEADZONE_TOLERANCE
+                                          : (int)T4_DEADZONE_INNER;
+
+                            if (abs_err_x <= threshold && abs_err_y <= threshold)
                             {
-                                t4_is_locked  = 1U;
-                                t4_lock_start = g_ulSystemTick;
-                                YawPitch_EmergencyStop();
-                                POINT_COLOR = GREEN;
-                                LCD_ShowString(20, 150, 200, 32, 16,
-                                               (uint8_t *)"T4: TARGET LOCKED!");
-                            }
-                            else
-                            {
-                                /* 锁定满 2 秒 → 任务完成 */
+                                if (!t4_is_locked)
+                                {
+                                    t4_is_locked  = 1U;
+                                    t4_lock_start = g_ulSystemTick;
+                                    YawPitch_EmergencyStop();
+                                    POINT_COLOR = GREEN;
+                                    LCD_ShowString(20, 150, 200, 32, 16,
+                                                   (uint8_t *)"T4: BODY LOCKED!");
+                                }
+                                else
                                 {
                                     char dbuf[24];
                                     sprintf(dbuf, "lock: %d/2s",
@@ -704,37 +713,68 @@ uint8_t Task_Run(uint8_t task_id)
                                     POINT_COLOR = GREEN;
                                     LCD_ShowString(20, 150, 200, 32, 16,
                                                    (uint8_t *)dbuf);
-                                }
-                                if ((g_ulSystemTick - t4_lock_start) >= 2000U)
-                                {
-                                    Buzzer_LongBeep();
-                                    return TASK_SUCCESS;
+                                    if ((g_ulSystemTick - t4_lock_start) >= 2000U)
+                                    {
+                                        Buzzer_LongBeep();
+                                        return TASK_SUCCESS;
+                                    }
                                 }
                             }
-                        }
-                        else
-                        {
-                            /* 脱离死区 → 执行增量限幅 P 控制 */
-                            t4_is_locked = 0U;
+                            else
                             {
-                                float delta_yaw   = (float)err_x * T4_KP_X;
-                                float delta_pitch = (float)err_y * T4_KP_Y;
+                                /* 2. 脱离宽容区 → 解锁 + P 控制 */
+                                t4_is_locked = 0U;
 
-                                /* 增量限幅: 每帧最多修正 ±1°, 防止暴走超调 */
+                                /* 3. 双区变参 */
+                                float kp_x = T4_KP_NORMAL_X;
+                                float kp_y = T4_KP_NORMAL_Y;
+                                if (abs_err_x <= T4_SLOWZONE_OUTER)
+                                    kp_x = T4_KP_FINE_X;
+                                if (abs_err_y <= T4_SLOWZONE_OUTER)
+                                    kp_y = T4_KP_FINE_Y;
+
+                                /* 4. 计算理论增量 */
+                                float delta_yaw   = (float)err_x * kp_x;
+                                float delta_pitch = (float)err_y * kp_y;
+
+                                /* 5. 轴分离 + 强制最小步长 (抗截断死锁) */
+                                /* Yaw (X轴) */
+                                if (abs_err_x > T4_DEADZONE_INNER) {
+                                    if (delta_yaw > 0.0f && delta_yaw < T4_MIN_DELTA_DEG)
+                                        delta_yaw = T4_MIN_DELTA_DEG;
+                                    if (delta_yaw < 0.0f && delta_yaw > -T4_MIN_DELTA_DEG)
+                                        delta_yaw = -T4_MIN_DELTA_DEG;
+                                } else {
+                                    delta_yaw = 0.0f;    /* X 已达标，抱死等 Y */
+                                }
+
+                                /* Pitch (Y轴) */
+                                if (abs_err_y > T4_DEADZONE_INNER) {
+                                    if (delta_pitch > 0.0f && delta_pitch < T4_MIN_DELTA_DEG)
+                                        delta_pitch = T4_MIN_DELTA_DEG;
+                                    if (delta_pitch < 0.0f && delta_pitch > -T4_MIN_DELTA_DEG)
+                                        delta_pitch = -T4_MIN_DELTA_DEG;
+                                } else {
+                                    delta_pitch = 0.0f;   /* Y 已达标，抱死等 X */
+                                }
+
+                                /* 6. 最大增量限幅 (防外环暴走) */
                                 if (delta_yaw   >  T4_MAX_DELTA_DEG) delta_yaw   =  T4_MAX_DELTA_DEG;
                                 if (delta_yaw   < -T4_MAX_DELTA_DEG) delta_yaw   = -T4_MAX_DELTA_DEG;
                                 if (delta_pitch >  T4_MAX_DELTA_DEG) delta_pitch =  T4_MAX_DELTA_DEG;
                                 if (delta_pitch < -T4_MAX_DELTA_DEG) delta_pitch = -T4_MAX_DELTA_DEG;
 
+                                /* 7. 执行运动 */
                                 float target_yaw   = cur_yaw   + delta_yaw;
                                 float target_pitch = cur_pitch + delta_pitch;
-
                                 YawPitch_MoveTo(target_yaw, target_pitch);
 
+                                /* 8. 屏幕调试 */
                                 POINT_COLOR = YELLOW;
                                 {
                                     char dbuf[40];
-                                    sprintf(dbuf, "P: Y%.1f P%.1f",
+                                    sprintf(dbuf, "%s Y%.2f P%.2f",
+                                            (kp_x == T4_KP_FINE_X) ? "FINE" : "NRM",
                                             (double)target_yaw,
                                             (double)target_pitch);
                                     LCD_ShowString(20, 150, 200, 32, 16,
