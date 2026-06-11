@@ -36,6 +36,7 @@
 #include "menu.h"
 #include "task_runner.h"
 #include "self_test.h"
+#include "yaw_pitch.h"
 
 
 /* ========================== 状态机枚举 ========================== */
@@ -74,7 +75,24 @@ int main(void)
     Buzzer_Init();              /* PB0 + 切换 SysTick 为 1ms 中断模式          */
                                 /* ⚠ 此后 delay_ms 不再可用                   */
 
+    YawPitch_Init();            /* 步进电机 GPIO + TIM2 初始化                  */
+    YawPitch_SetHome();         /* 将当前位置设为绝对零度 (0,0)                */
+
     Key_Init();                 /* 4x4 矩阵键盘: PB12~15(行) + PC0~3(列)      */
+
+    /* 激光继电器 GPIO: PA8, 推挽输出, 默认高电平(关), S16 按键切换 */
+    {
+        GPIO_InitTypeDef G;
+        RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA, ENABLE);
+        G.GPIO_Pin   = GPIO_Pin_8;
+        G.GPIO_Mode  = GPIO_Mode_OUT;
+        G.GPIO_OType = GPIO_OType_PP;
+        G.GPIO_Speed = GPIO_Speed_2MHz;
+        G.GPIO_PuPd  = GPIO_PuPd_UP;
+        GPIO_Init(GPIOA, &G);
+        GPIO_SetBits(GPIOA, GPIO_Pin_8);
+    }
+
     Menu_Init();                /* 菜单内部状态归零                            */
     Task_Runner_Init();         /* 倒计时变量归零 (不再涉及 TIM2)              */
 
@@ -86,8 +104,31 @@ int main(void)
 
     while (1)
     {
-        /* ---- 最高优先级后台轮询：非阻塞蜂鸣器（每循环必调） ---- */
+        /* ---- 每轮扫描一次按键，全状态共享 ---- */
+        uint8_t global_key = Key_Scan();
+
+        /* ---- 最高优先级后台轮询 ---- */
         Buzzer_Process();
+        YawPitch_Poll();
+
+        /* ---- 激光控制: S16 (键码 16 = ROW4×COL4) 按下切换 PA8 ---- */
+        {
+            static uint8_t s_laser_state = 0U;
+            static uint8_t s_laser_deb   = 0U;
+            if (global_key == 16U)
+            {
+                if (s_laser_deb == 0U)
+                {
+                    s_laser_deb = 1U;
+                    s_laser_state = (uint8_t)(s_laser_state ? 0U : 1U);
+                    if (s_laser_state)
+                        { GPIO_ResetBits(GPIOA, GPIO_Pin_8); Buzzer_ShortBeep(); }
+                    else
+                        { GPIO_SetBits(GPIOA, GPIO_Pin_8); }
+                }
+            }
+            else { s_laser_deb = 0U; }
+        }
 
         /* ==================== 前台业务状态机 ==================== */
         switch (g_state)
@@ -158,8 +199,7 @@ int main(void)
         /* ========== STATE_MENU_SHOW ========== */
         case STATE_MENU_SHOW:
         {
-            uint8_t    key    = Key_Scan();
-            MenuAction action = Menu_ProcessKey(key);
+            MenuAction action = Menu_ProcessKey(global_key);
 
             switch (action)
             {
@@ -207,11 +247,10 @@ int main(void)
         /* ========== STATE_TASK_RUN ========== */
         case STATE_TASK_RUN:
         {
-            uint8_t task_key = Key_Scan();
             uint8_t result;
 
             /* KEY_9: 用户主动中止 */
-            if (task_key == KEY_9)
+            if (global_key == KEY_9)
             {
                 Task_Runner_Stop();
                 /* printf("Task %d ABORTED by user\r\n", g_task_id); */

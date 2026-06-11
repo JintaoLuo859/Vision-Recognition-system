@@ -17,7 +17,15 @@
 #include "led.h"             /* LED0                                   */
 #include "usart.h"           /* g_vision_frame, USART1 寄存器           */
 #include "bsp_buzzer.h"       /* Buzzer_Set_Beep, Buzzer_Process        */
+#include "yaw_pitch.h"          /* 步进电机云台控制                       */
 #include <stdio.h>
+#include <stdlib.h>            /* abs()                                  */
+
+/* Task 4 闭环追踪 P 控制器参数 (狙击手平滑模式) */
+#define T4_KP_X          0.01f      /* 偏航比例系数 (降一个数量级)          */
+#define T4_KP_Y          -0.01f      /* 俯仰比例系数 (降一个数量级)          */
+#define T4_DEADZONE      15         /* 锁定死区 (像素)                      */
+#define T4_MAX_DELTA_DEG  1.0f      /* 每帧最大修正角度, 防止暴走超调       */
 
 /* ========================== 共享状态 ========================== */
 volatile uint32_t g_task_time_left = 0U;
@@ -37,6 +45,7 @@ typedef struct {
 } TaskContext;
 
 static TaskContext s_task_ctx;
+
 
 
 /* ===================================================================
@@ -90,6 +99,12 @@ void Task_Runner_Start(uint8_t task_id)
 
 void Task_Runner_Stop(void)
 {
+    /* Task 4 退出时急停步进电机 */
+    if (s_current_task_id == 4U)
+    {
+        YawPitch_EmergencyStop();
+    }
+
     g_task_running      = 0U;
     g_task_time_left    = 0U;
     s_current_task_id   = 0U;
@@ -454,7 +469,7 @@ uint8_t Task_Run(uint8_t task_id)
                 uint8_t *p = g_vision_frame.data;   /* p[0..10] */
                 g_vision_frame.fresh = 0;
 
-                if (cmd == 0x03U && p[0] == 1U)     /* is_stable == 1 */
+                if (cmd == 0x03U && p[0] >= 1U)    /* scan 或 LOCK 均可显示 */
                 {
                     uint8_t  nums[6], colors[6];
                     uint8_t  digit_cnt, i, c_idx;
@@ -559,8 +574,273 @@ uint8_t Task_Run(uint8_t task_id)
     }
 
 
-    /* ---- Task 4~7: 模拟占位（后续扩展） ---- */
+    /* ================================================================
+     * Task 4: 动物+激光追踪
+     * ================================================================ */
     case 4U:
+    {
+        /* ---- step 0: 发送唤醒帧 + 开启激光 ---- */
+        if (s_task_ctx.step == 0U)
+        {
+            static uint32_t t4_send_tick  = 0U;
+            static uint8_t  t4_send_count = 0U;
+            static uint8_t  t4_inited     = 0U;
+
+            if (t4_inited == 0U)
+            {
+                t4_inited = 1U;
+
+                task_flush_rx();
+                LCD_Fill(0, 270, 239, 310, BLACK);
+                POINT_COLOR = YELLOW;
+                LCD_ShowString(5, 272, 230, 32, 16,
+                               (uint8_t *)"T4: sending wakeup...");
+                POINT_COLOR = WHITE;
+            }
+
+            if ((g_ulSystemTick - t4_send_tick) >= 100U)
+            {
+                uint8_t frame[10] = {
+                    0x55, 0xAA, 0x04,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x0A
+                };
+
+                t4_send_count++;
+                {
+                    char dbuf[24];
+                    sprintf(dbuf, "sent %d/5", t4_send_count);
+                    LCD_Fill(5, 280, 120, 300, BLACK);
+                    POINT_COLOR = CYAN;
+                    LCD_ShowString(5, 280, 120, 16, 16, (uint8_t *)dbuf);
+                    POINT_COLOR = WHITE;
+                }
+
+                USART1_SendBinaryFrame(frame, 10);
+                t4_send_tick = g_ulSystemTick;
+
+                if (t4_send_count >= 5U)
+                {
+                    t4_send_count  = 0U;
+                    t4_inited      = 0U;
+                    s_task_ctx.step = 1U;
+                    LCD_Fill(0, 270, 239, 310, BLACK);
+                    POINT_COLOR = GREEN;
+                    LCD_ShowString(5, 272, 230, 32, 16,
+                                   (uint8_t *)"T4: waiting for RX...");
+                    POINT_COLOR = WHITE;
+                }
+            }
+            /* 标记 Task 4 激活（用于退出时关闭激光） */
+            s_current_task_id = 4U;
+            return TASK_RUNNING;
+        }
+
+        /* ---- step 1: 视觉双目标闭环 P 控制器 ---- */
+        {
+            static uint32_t t4_lock_start = 0U;   /* 进入死区的时刻           */
+            static uint8_t  t4_is_locked  = 0U;   /* 1=已在死区内             */
+
+            /* 每次重新进入任务时复位 */
+            if (s_task_just_started)
+            {
+                s_task_just_started = 0U;
+                t4_is_locked  = 0U;
+                t4_lock_start = 0U;
+                YawPitch_SetHome();                /* 将当前位置设为绝对零点   */
+            }
+
+            if (g_vision_frame.fresh)
+            {
+                uint8_t cmd = g_vision_frame.cmd;
+                uint8_t *p  = g_vision_frame.data;
+                g_vision_frame.fresh = 0;
+
+                if (cmd == 0x04U)
+                {
+                    uint8_t  p0       = p[0];
+                    int      animal_x = p[1], animal_y = p[2];
+                    int      laser_x  = p[3], laser_y  = p[4];
+                    float    cur_yaw, cur_pitch;
+
+                    YawPitch_GetCurrent(&cur_yaw, &cur_pitch);
+
+                    /* ---- 状态 2: 两者均在视野 → P 控制 ---- */
+                    if (p0 == 2U)
+                    {
+                        int err_x = animal_x - laser_x;
+                        int err_y = animal_y - laser_y;
+
+                        LCD_Fill(20, 80, 220, 200, BLACK);
+                        POINT_COLOR = CYAN;
+                        {
+                            char dbuf[40];
+                            sprintf(dbuf, "Ex:%+d Ey:%+d  A(%d,%d)",
+                                    err_x, err_y, animal_x, animal_y);
+                            LCD_ShowString(20, 110, 200, 32, 16,
+                                           (uint8_t *)dbuf);
+                        }
+
+                        /* 死区判定 */
+                        if (abs(err_x) <= T4_DEADZONE &&
+                            abs(err_y) <= T4_DEADZONE)
+                        {
+                            if (!t4_is_locked)
+                            {
+                                t4_is_locked  = 1U;
+                                t4_lock_start = g_ulSystemTick;
+                                YawPitch_EmergencyStop();
+                                POINT_COLOR = GREEN;
+                                LCD_ShowString(20, 150, 200, 32, 16,
+                                               (uint8_t *)"T4: TARGET LOCKED!");
+                            }
+                            else
+                            {
+                                /* 锁定满 2 秒 → 任务完成 */
+                                {
+                                    char dbuf[24];
+                                    sprintf(dbuf, "lock: %d/2s",
+                                            (int)((g_ulSystemTick -
+                                                   t4_lock_start) / 1000U));
+                                    POINT_COLOR = GREEN;
+                                    LCD_ShowString(20, 150, 200, 32, 16,
+                                                   (uint8_t *)dbuf);
+                                }
+                                if ((g_ulSystemTick - t4_lock_start) >= 2000U)
+                                {
+                                    Buzzer_LongBeep();
+                                    return TASK_SUCCESS;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            /* 脱离死区 → 执行增量限幅 P 控制 */
+                            t4_is_locked = 0U;
+                            {
+                                float delta_yaw   = (float)err_x * T4_KP_X;
+                                float delta_pitch = (float)err_y * T4_KP_Y;
+
+                                /* 增量限幅: 每帧最多修正 ±1°, 防止暴走超调 */
+                                if (delta_yaw   >  T4_MAX_DELTA_DEG) delta_yaw   =  T4_MAX_DELTA_DEG;
+                                if (delta_yaw   < -T4_MAX_DELTA_DEG) delta_yaw   = -T4_MAX_DELTA_DEG;
+                                if (delta_pitch >  T4_MAX_DELTA_DEG) delta_pitch =  T4_MAX_DELTA_DEG;
+                                if (delta_pitch < -T4_MAX_DELTA_DEG) delta_pitch = -T4_MAX_DELTA_DEG;
+
+                                float target_yaw   = cur_yaw   + delta_yaw;
+                                float target_pitch = cur_pitch + delta_pitch;
+
+                                YawPitch_MoveTo(target_yaw, target_pitch);
+
+                                POINT_COLOR = YELLOW;
+                                {
+                                    char dbuf[40];
+                                    sprintf(dbuf, "P: Y%.1f P%.1f",
+                                            (double)target_yaw,
+                                            (double)target_pitch);
+                                    LCD_ShowString(20, 150, 200, 32, 16,
+                                                   (uint8_t *)dbuf);
+                                }
+                            }
+                        }
+                    }
+                    /* ---- 状态 1: 仅动物, 激光丢失 ---- */
+                    else if (p0 == 1U)
+                    {
+                        t4_is_locked = 0U;
+                        /* 盲估：以画面中心 127 为参考，带增量限幅 */
+                        {
+                            float delta_yaw   = (float)(animal_x - 127) * 0.1f;
+                            float delta_pitch = (float)(animal_y - 127) * 0.1f;
+
+                            if (delta_yaw   >  T4_MAX_DELTA_DEG) delta_yaw   =  T4_MAX_DELTA_DEG;
+                            if (delta_yaw   < -T4_MAX_DELTA_DEG) delta_yaw   = -T4_MAX_DELTA_DEG;
+                            if (delta_pitch >  T4_MAX_DELTA_DEG) delta_pitch =  T4_MAX_DELTA_DEG;
+                            if (delta_pitch < -T4_MAX_DELTA_DEG) delta_pitch = -T4_MAX_DELTA_DEG;
+
+                            float target_yaw   = cur_yaw   + delta_yaw;
+                            float target_pitch = cur_pitch + delta_pitch;
+                            YawPitch_MoveTo(target_yaw, target_pitch);
+                        }
+                        LCD_Fill(20, 80, 220, 200, BLACK);
+                        POINT_COLOR = YELLOW;
+                        LCD_ShowString(20, 120, 200, 32, 16,
+                                       (uint8_t *)"T4: Lost laser...");
+                    }
+                    /* ---- 状态 0: 都没看到 ---- */
+                    else
+                    {
+                        t4_is_locked = 0U;
+                        LCD_Fill(20, 80, 220, 200, BLACK);
+                        POINT_COLOR = YELLOW;
+                        LCD_ShowString(20, 120, 200, 32, 16,
+                                       (uint8_t *)"T4: No target...");
+                    }
+                    POINT_COLOR = WHITE;
+                }
+            }
+        }
+        POINT_COLOR = GRAY;
+        LCD_ShowString(20, 220, 200, 32, 16,
+                       (uint8_t *)"Press KEY_9 to exit");
+        POINT_COLOR = WHITE;
+        return TASK_RUNNING;
+    }
+
+
+    /* ================================================================
+     * Task 8: 激光光斑调试
+     * ================================================================ */
+    case 8U:
+    {
+        /* ---- step 0: 发送唤醒帧 + 开启激光 ---- */
+        if (s_task_ctx.step == 0U)
+        {
+            static uint32_t t8_send_tick  = 0U;
+            static uint8_t  t8_send_count = 0U;
+            static uint8_t  t8_inited     = 0U;
+
+            if (t8_inited == 0U)
+            {
+                t8_inited = 1U;
+                task_flush_rx();
+                LCD_Fill(0, 270, 239, 310, BLACK);
+                POINT_COLOR = YELLOW;
+                LCD_ShowString(5, 272, 230, 32, 16,
+                               (uint8_t *)"T8: Laser Debug...");
+                POINT_COLOR = WHITE;
+            }
+
+            if ((g_ulSystemTick - t8_send_tick) >= 100U)
+            {
+                uint8_t frame[10] = {
+                    0x55, 0xAA, 0x08,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x0A
+                };
+                t8_send_count++;
+                USART1_SendBinaryFrame(frame, 10);
+                t8_send_tick = g_ulSystemTick;
+                if (t8_send_count >= 5U)
+                {
+                    t8_send_count  = 0U; t8_inited = 0U;
+                    s_task_ctx.step = 1U;
+                }
+            }
+            s_current_task_id = 8U;
+            return TASK_RUNNING;
+        }
+
+        /* ---- step 1: 等待激光识别结果 ---- */
+        {
+            POINT_COLOR = GRAY;
+            LCD_ShowString(20, 220, 200, 32, 16,
+                           (uint8_t *)"Press KEY_9 to exit");
+            POINT_COLOR = WHITE;
+        }
+        return TASK_RUNNING;
+    }
+
+
+    /* ---- Task 5~7: 模拟占位（后续扩展） ---- */
     case 5U:
     case 6U:
     case 7U:

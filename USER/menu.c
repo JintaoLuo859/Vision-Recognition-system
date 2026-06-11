@@ -13,6 +13,7 @@
 MenuItem g_menu_items[TASK_COUNT] = {
     {1, "1.One Num"}, {2, "2.One Shape"}, {3, "3.Multi Num & Shape"},
     {4, "4.Hit Body"}, {5, "5.Hit Head"}, {6, "6.Maze"}, {7, "7.Custom"},
+    {8, "8.Laser Debug"},
 };
 
 static uint8_t s_page = 0U, s_cursor = 0U, s_selected_task = 1U, s_need_redraw = 1U;
@@ -35,7 +36,7 @@ static void update_selected(void) {
 }
 
 void Menu_Init(void) { s_page = 0U; s_cursor = 0U; s_selected_task = 1U; s_need_redraw = 1U; }
-uint8_t Menu_GetItemCountOnPage(uint8_t p) { return (p == 0U) ? 4U : 3U; }
+uint8_t Menu_GetItemCountOnPage(uint8_t p) { return (p <= 1U) ? 4U : 0U; }
 uint8_t Menu_GetSelectedTask(void) { return s_selected_task; }
 uint8_t Menu_NeedsRedraw(void) { return s_need_redraw; }
 void Menu_DoRedraw(void) { Menu_DisplayPage(s_page, s_cursor); s_need_redraw = 0U; }
@@ -43,10 +44,13 @@ void Menu_DoRedraw(void) { Menu_DisplayPage(s_page, s_cursor); s_need_redraw = 0
 MenuAction Menu_ProcessKey(uint8_t key)
 {
     if (key == KEY_NONE) return MENU_ACTION_NONE;
+
+    /* KEY_8: 始终选中 Task 8 */
     if (key == KEY_8) {
-        s_page = (uint8_t)(s_page == 0U ? 1U : 0U); s_cursor = 0U;
-        update_selected(); s_need_redraw = 1U; return MENU_ACTION_REDRAW;
+        s_page = 1U; s_cursor = 3U; s_selected_task = 8U;
+        s_need_redraw = 1U; return MENU_ACTION_REDRAW;
     }
+    /* KEY_1~7: 直接映射到 Task 1~7 */
     if (key >= KEY_1 && key <= KEY_7) {
         uint8_t tidx = (uint8_t)(key - 1U), np = (uint8_t)(tidx / MENU_ITEMS_PER_PAGE);
         uint8_t nc = (uint8_t)(tidx % MENU_ITEMS_PER_PAGE);
@@ -55,6 +59,12 @@ MenuAction Menu_ProcessKey(uint8_t key)
         if (np != op) { s_need_redraw = 1U; return MENU_ACTION_REDRAW; }
         else { Menu_HighlightItem(s_page, nc, oc); return MENU_ACTION_NONE; }
     }
+    /* KEY_9: 翻页 (Page 0 ↔ Page 1) */
+    if (key == KEY_9) {
+        s_page = (uint8_t)(s_page == 0U ? 1U : 0U); s_cursor = 0U;
+        update_selected(); s_need_redraw = 1U; return MENU_ACTION_REDRAW;
+    }
+    /* KEY_10: 确认启动任务 */
     if (key == KEY_10) return MENU_ACTION_START_TASK;
     return MENU_ACTION_NONE;
 }
@@ -91,8 +101,8 @@ void Menu_DisplayPage(uint8_t page, uint8_t cursor)
     for (i = 0U; i < MENU_ITEMS_PER_PAGE; i++)
         draw_one_row(page, i, (uint8_t)(i == cursor ? 1U : 0U));
     POINT_COLOR = GRAYBLUE;
-    LCD_ShowString(10U, HINT_AREA_Y, 220U, 16U, 12U, (uint8_t *)"[8]Page Flip  [10]Start");
-    LCD_ShowString(10U, (uint16_t)(HINT_AREA_Y + 18U), 220U, 16U, 12U, (uint8_t *)"[1~7]Select Task");
+    LCD_ShowString(10U, HINT_AREA_Y, 220U, 16U, 12U, (uint8_t *)"[9]Page Flip  [10]Start");
+    LCD_ShowString(10U, (uint16_t)(HINT_AREA_Y + 18U), 220U, 16U, 12U, (uint8_t *)"[1~8]Select Task");
     POINT_COLOR = sp; BACK_COLOR = sb;
 }
 

@@ -30,7 +30,7 @@ extern "C" {
 
 /* ========================== 菜单参数 ========================== */
 #define MENU_ITEMS_PER_PAGE     4U
-#define TASK_COUNT              7U
+#define TASK_COUNT              8U        /* 1~7 赛题 + 8 调试            */
 #define MENU_ITEM_NAME_MAX      24U
 
 /* ========================== 蜂鸣器 ========================== */
