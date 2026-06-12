@@ -21,8 +21,8 @@ extern "C" {
 #define KEY_ROW2_PIN          GPIO_Pin_13
 #define KEY_ROW3_PORT         GPIOB
 #define KEY_ROW3_PIN          GPIO_Pin_14
-#define KEY_ROW4_PORT         GPIOB
-#define KEY_ROW4_PIN          GPIO_Pin_15
+#define KEY_ROW4_PORT         GPIOC
+#define KEY_ROW4_PIN          GPIO_Pin_4
 
 /* ---- 列引脚 (上拉输入) ---- */
 #define KEY_COL1_PORT         GPIOC

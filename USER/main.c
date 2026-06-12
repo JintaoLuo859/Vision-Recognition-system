@@ -80,17 +80,17 @@ int main(void)
 
     Key_Init();                 /* 4x4 矩阵键盘: PB12~15(行) + PC0~3(列)      */
 
-    /* 激光继电器 GPIO: PA8, 推挽输出, 默认高电平(关), S16 按键切换 */
+    /* 激光继电器 GPIO: PE5, 推挽输出, 默认高电平(关), S16 按键切换 */
     {
         GPIO_InitTypeDef G;
-        RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA, ENABLE);
-        G.GPIO_Pin   = GPIO_Pin_8;
+        RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOE, ENABLE);
+        G.GPIO_Pin   = GPIO_Pin_5;
         G.GPIO_Mode  = GPIO_Mode_OUT;
         G.GPIO_OType = GPIO_OType_PP;
         G.GPIO_Speed = GPIO_Speed_2MHz;
         G.GPIO_PuPd  = GPIO_PuPd_UP;
-        GPIO_Init(GPIOA, &G);
-        GPIO_SetBits(GPIOA, GPIO_Pin_8);
+        GPIO_Init(GPIOE, &G);
+        GPIO_SetBits(GPIOE, GPIO_Pin_5);
     }
 
     Menu_Init();                /* 菜单内部状态归零                            */
@@ -111,7 +111,7 @@ int main(void)
         Buzzer_Process();
         YawPitch_Poll();
 
-        /* ---- 激光控制: S16 (键码 16 = ROW4×COL4) 按下切换 PA8 ---- */
+        /* ---- 激光控制: S16 (键码 16 = ROW4×COL4) 按下切换 PE5 ---- */
         {
             static uint8_t s_laser_state = 0U;
             static uint8_t s_laser_deb   = 0U;
@@ -122,9 +122,9 @@ int main(void)
                     s_laser_deb = 1U;
                     s_laser_state = (uint8_t)(s_laser_state ? 0U : 1U);
                     if (s_laser_state)
-                        { GPIO_ResetBits(GPIOA, GPIO_Pin_8); Buzzer_ShortBeep(); }
+                        { GPIO_ResetBits(GPIOE, GPIO_Pin_5); Buzzer_ShortBeep(); }
                     else
-                        { GPIO_SetBits(GPIOA, GPIO_Pin_8); }
+                        { GPIO_SetBits(GPIOE, GPIO_Pin_5); }
                 }
             }
             else { s_laser_deb = 0U; }
