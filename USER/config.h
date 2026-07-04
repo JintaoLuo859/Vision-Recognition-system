@@ -21,6 +21,11 @@ extern "C" {
 /* ========================== 按键参数 ========================== */
 #define KEY_SCAN_PERIOD_MS      10U
 
+/* 矩阵键盘扩展键码 (4x4, 键码 1~16) */
+#define KEY_S13                 13U    /* S13: 重置掩膜位置                 */
+#define KEY_S14                 14U    /* S14: 一键自动复位到零点 */
+#define KEY_S15                 15U    /* S15: 零点标定模式切换   */
+
 /* ========================== 屏幕显示 ========================== */
 #define SELFTEST_DISPLAY_SEC    3U
 #define SELFTEST_STEP_DELAY_MS  500U

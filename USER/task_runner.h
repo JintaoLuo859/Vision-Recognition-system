@@ -28,9 +28,14 @@ void    Task_Runner_UpdateDisplay(void);
 uint8_t Task_Run(uint8_t task_id);
 
 /* ---- 蜂鸣器（非阻塞委托） ---- */
-void    Buzzer_ShortBeep(void);      /* → Buzzer_Set_Beep(200)    */
-void    Buzzer_LongBeep(void);       /* → Buzzer_Set_Beep(2000)   */
-void    Buzzer_TaskBeep(uint8_t id); /* 1~3=短, 4~7=长           */
+void    Buzzer_ShortBeep(void);      /* → Buzzer_Set_Beep(200)        */
+void    Buzzer_LongBeep(void);       /* → Buzzer_Set_Beep(2000)       */
+void    Buzzer_VictoryBeep(void);    /* → Buzzer_Set_Beep(20000)      */
+void    Buzzer_TaskBeep(uint8_t id); /* 1~3=短, 4~5=20s, 6~7=长      */
+
+/* ---- 激光控制 (PE5) ---- */
+void    Laser_On(void);              /* PE5=0, 激光开                  */
+void    Laser_Off(void);             /* PE5=1, 激光关                  */
 
 /* ---- 共享状态（中断访问） ---- */
 extern volatile uint32_t g_task_time_left;  /* 剩余秒数             */

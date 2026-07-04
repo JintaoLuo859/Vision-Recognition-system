@@ -1,0 +1,50 @@
+# Keil MDK build artifacts
+*.o
+*.d
+*.crf
+*.__i
+*.dep
+*.axf
+*.hex
+*.bin
+OBJ/
+Listing/
+*.lst
+*.map
+*.htm
+*.build_log.htm
+*.tra
+
+# Keil IDE settings & user files
+*.uvgui.*
+*.uvguix.*
+*.uvopt
+*.uvoptx
+*.uvproj.saved_uv4
+*.uvprojx
+*.uvproj.saved_uv4.bak
+JLinkLog.txt
+JLinkSettings.ini
+*.BAT
+DebugConfig/
+RTE/
+EventRecorderStub.scvd
+
+# MaixCAM dist
+dist/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# IDE
+.vscode/
+.idea/
+
+# OS files
+Thumbs.db
+Desktop.ini
+
+# Temp / misc
+readme.txt
+keilkilll.bat

@@ -37,6 +37,7 @@
 #include "task_runner.h"
 #include "self_test.h"
 #include "yaw_pitch.h"
+#include "calibration.h"
 
 
 /* ========================== 状态机枚举 ========================== */
@@ -128,6 +129,72 @@ int main(void)
                 }
             }
             else { s_laser_deb = 0U; }
+        }
+
+        /* ---- S15: 零点标定模式切换 ---- */
+        {
+            static uint8_t s_calib_deb = 0U;
+            if (global_key == KEY_S15)
+            {
+                if (s_calib_deb == 0U)
+                {
+                    s_calib_deb = 1U;
+                    if (Calib_IsActive())
+                        Calib_Exit();
+                    else
+                        Calib_Enter();
+                }
+            }
+            else { s_calib_deb = 0U; }
+        }
+
+        /* ---- S14: 一键自动复位到零点 ---- */
+        {
+            static uint8_t s_reset_deb = 0U;
+            if (global_key == KEY_S14)
+            {
+                if (s_reset_deb == 0U)
+                {
+                    s_reset_deb = 1U;
+                    Calib_GoHome();
+                }
+            }
+            else { s_reset_deb = 0U; }
+        }
+
+        /* ---- S13: 重置视觉端掩膜位置 (全局有效) ---- */
+        {
+            static uint8_t s_mask_deb = 0U;
+            if (global_key == KEY_S13)
+            {
+                if (s_mask_deb == 0U)
+                {
+                    s_mask_deb = 1U;
+                    {
+                        uint8_t frame[10] = {
+                            0x55, 0xAA, 0xDD,
+                            0x00, 0x00, 0x00, 0x00,
+                            0x00, 0xDD, 0x0A
+                        };
+                        USART1_SendBinaryFrame(frame, 10);
+                    }
+                    LCD_Fill(50, 150, 200, 180, BLACK);
+                    POINT_COLOR = CYAN;
+                    LCD_ShowString(50, 155, 180, 32, 16,
+                                   (uint8_t *)"Mask Reset OK");
+                    POINT_COLOR = WHITE;
+                }
+            }
+            else { s_mask_deb = 0U; }
+        }
+
+        /* ==================== 标定模式（劫持主循环） ==================== */
+        if (Calib_IsActive())
+        {
+            Calib_ProcessKeys(global_key);
+            Calib_UpdateDisplay();
+            Calib_TickWait();
+            continue;
         }
 
         /* ==================== 前台业务状态机 ==================== */
